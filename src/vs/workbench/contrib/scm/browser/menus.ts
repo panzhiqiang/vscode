@@ -74,6 +74,7 @@ class SCMMenusItem implements IDisposable {
 	get resourceGroupMenu(): IMenu {
 		const contextKeyService = this.contextKeyService.createOverlay([
 			['scmResourceGroupResourceCount', this.group.resources.length],
+			['scmResourceGroupState', this.group.contextValue],
 		]);
 
 		this._resourceGroupMenu.value = this.menuService.createMenu(MenuId.SCMResourceGroupContext, contextKeyService);
