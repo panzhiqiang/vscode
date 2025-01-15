@@ -415,6 +415,23 @@ export class ViewModel extends Disposable implements IViewModel {
 			this._handleVisibleLinesChanged();
 		}));
 
+		this._register(this.model.onDidChangeSpecialLineHeight((e) => {
+			e.changes.forEach((change) => {
+				if (change.ownerId !== this._editorId) {
+					return;
+				}
+				const lineNumber = change.lineNumber;
+				const lineHeight = change.lineHeight;
+				console.log('change.lineHeight : ', change.lineHeight);
+				console.log('change.lineNumber : ', change.lineNumber);
+				if (lineHeight !== null) {
+					this.viewLayout.addSpecialLineHeight(lineNumber, lineHeight);
+				} else {
+					this.viewLayout.removeSpecialLineHeight(lineNumber);
+				}
+			});
+		}));
+
 		this._register(this.model.onDidChangeTokens((e) => {
 			const viewRanges: { fromLineNumber: number; toLineNumber: number }[] = [];
 			for (let j = 0, lenJ = e.ranges.length; j < lenJ; j++) {

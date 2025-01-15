@@ -40,7 +40,7 @@ import { SearchParams, TextModelSearch } from './textModelSearch.js';
 import { TokenizationTextModelPart } from './tokenizationTextModelPart.js';
 import { AttachedViews } from './tokens.js';
 import { IBracketPairsTextModelPart } from '../textModelBracketPairs.js';
-import { IModelContentChangedEvent, IModelDecorationsChangedEvent, IModelOptionsChangedEvent, InternalModelContentChangeEvent, LineInjectedText, ModelInjectedTextChangedEvent, ModelRawChange, ModelRawContentChangedEvent, ModelRawEOLChanged, ModelRawFlush, ModelRawLineChanged, ModelRawLinesDeleted, ModelRawLinesInserted } from '../textModelEvents.js';
+import { IModelContentChangedEvent, IModelDecorationsChangedEvent, IModelOptionsChangedEvent, InternalModelContentChangeEvent, LineInjectedText, ModelInjectedTextChangedEvent, ModelRawChange, ModelRawContentChangedEvent, ModelRawEOLChanged, ModelRawFlush, ModelRawLineChanged, ModelRawLinesDeleted, ModelRawLinesInserted, ModelLineHeightChangedEvent, ModelLineHeightChanged } from '../textModelEvents.js';
 import { IGuidesTextModelPart } from '../textModelGuides.js';
 import { ITokenizationTextModelPart } from '../tokenizationTextModelPart.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
@@ -213,7 +213,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	private readonly _onWillDispose: Emitter<void> = this._register(new Emitter<void>());
 	public readonly onWillDispose: Event<void> = this._onWillDispose.event;
 
-	private readonly _onDidChangeDecorations: DidChangeDecorationsEmitter = this._register(new DidChangeDecorationsEmitter(affectedInjectedTextLines => this.handleBeforeFireDecorationsChangedEvent(affectedInjectedTextLines)));
+	private readonly _onDidChangeDecorations: DidChangeDecorationsEmitter = this._register(new DidChangeDecorationsEmitter((affectedInjectedTextLines, specialLineHeights) => this.handleBeforeFireDecorationsChangedEvent(affectedInjectedTextLines, specialLineHeights)));
 	public readonly onDidChangeDecorations: Event<IModelDecorationsChangedEvent> = this._onDidChangeDecorations.event;
 
 	public get onDidChangeLanguage() { return this._tokenizationTextModelPart.onDidChangeLanguage; }
@@ -227,6 +227,9 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	public readonly onDidChangeAttached: Event<void> = this._onDidChangeAttached.event;
 
 	private readonly _onDidChangeInjectedText: Emitter<ModelInjectedTextChangedEvent> = this._register(new Emitter<ModelInjectedTextChangedEvent>());
+
+	private readonly _onDidChangeSpecialLineHeight: Emitter<ModelLineHeightChangedEvent> = this._register(new Emitter<ModelLineHeightChangedEvent>());
+	public readonly onDidChangeSpecialLineHeight: Event<ModelLineHeightChangedEvent> = this._onDidChangeSpecialLineHeight.event;
 
 	private readonly _eventEmitter: DidChangeContentEmitter = this._register(new DidChangeContentEmitter());
 	public onDidChangeContent(listener: (e: IModelContentChangedEvent) => void): IDisposable {
@@ -413,6 +416,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			|| this._onDidChangeOptions.hasListeners()
 			|| this._onDidChangeAttached.hasListeners()
 			|| this._onDidChangeInjectedText.hasListeners()
+			|| this._onDidChangeSpecialLineHeight.hasListeners()
 			|| this._eventEmitter.hasListeners()
 		);
 	}
@@ -1572,17 +1576,20 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 
 	//#region Decorations
 
-	private handleBeforeFireDecorationsChangedEvent(affectedInjectedTextLines: Set<number> | null): void {
+	private handleBeforeFireDecorationsChangedEvent(affectedInjectedTextLines: Set<number> | null, specialLineHeights: Set<{ ownerId: number; lineNumber: number }> | null): void {
 		// This is called before the decoration changed event is fired.
 
-		if (affectedInjectedTextLines === null || affectedInjectedTextLines.size === 0) {
-			return;
+		if (affectedInjectedTextLines && affectedInjectedTextLines.size > 0) {
+			const affectedLinesByTextInjection = Array.from(affectedInjectedTextLines);
+			const injectedTextChangeEvent = affectedLinesByTextInjection.map(lineNumber => new ModelRawLineChanged(lineNumber, this.getLineContent(lineNumber), this._getInjectedTextInLine(lineNumber)));
+			this._onDidChangeInjectedText.fire(new ModelInjectedTextChangedEvent(injectedTextChangeEvent));
 		}
-
-		const affectedLines = Array.from(affectedInjectedTextLines);
-		const lineChangeEvents = affectedLines.map(lineNumber => new ModelRawLineChanged(lineNumber, this.getLineContent(lineNumber), this._getInjectedTextInLine(lineNumber)));
-
-		this._onDidChangeInjectedText.fire(new ModelInjectedTextChangedEvent(lineChangeEvents));
+		console.log('specialLineHeights : ', specialLineHeights);
+		if (specialLineHeights && specialLineHeights.size > 0) {
+			const affectedLinesByLineHeightChange = Array.from(specialLineHeights);
+			const lineHeightChangeEvent = affectedLinesByLineHeightChange.map(specialLineHeightChange => new ModelLineHeightChanged(specialLineHeightChange.ownerId, specialLineHeightChange.lineNumber, this._getLineHeightForLine(specialLineHeightChange.lineNumber)));
+			this._onDidChangeSpecialLineHeight.fire(new ModelLineHeightChangedEvent(lineHeightChangeEvent));
+		}
 	}
 
 	public changeDecorations<T>(callback: (changeAccessor: model.IModelDecorationsChangeAccessor) => T, ownerId: number = 0): T | null {
@@ -1602,10 +1609,10 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 				return this._deltaDecorationsImpl(ownerId, [], [{ range: range, options: options }])[0];
 			},
 			changeDecoration: (id: string, newRange: IRange): void => {
-				this._changeDecorationImpl(id, newRange);
+				this._changeDecorationImpl(ownerId, id, newRange);
 			},
 			changeDecorationOptions: (id: string, options: model.IModelDecorationOptions) => {
-				this._changeDecorationOptionsImpl(id, _normalizeOptions(options));
+				this._changeDecorationOptionsImpl(ownerId, id, _normalizeOptions(options));
 			},
 			removeDecoration: (id: string): void => {
 				this._deltaDecorationsImpl(ownerId, [id], []);
@@ -1679,6 +1686,17 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			// node exists, the request is to delete => delete node
 			this._decorationsTree.delete(node);
 			delete this._decorations[node.id];
+			console.log('_setTrackedRange');
+			console.log('node.options.lineHeight : ', node.options.lineHeight);
+			console.log('this._decorations : ', this._decorations);
+			console.log('this._decorationsTree : ', this._decorationsTree);
+			// (dec => dec.node.options.description === 'exthost-api-[object Object]');
+			if (node.options.lineHeight !== null) {
+				const nodeRange = this._decorationsTree.getNodeRange(this, node);
+				for (let lineNumber = nodeRange.startLineNumber; lineNumber <= nodeRange.endLineNumber; lineNumber++) {
+					this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(0, lineNumber);
+				}
+			}
 			return null;
 		}
 
@@ -1703,6 +1721,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 
 			this._decorationsTree.delete(node);
 			delete this._decorations[node.id];
+			console.log('removeAllDecorationsWithOwnerId');
+			console.log('node.options.lineHeight : ', node.options.lineHeight);
+			if (node.options.lineHeight !== null) {
+				const nodeRange = this._decorationsTree.getNodeRange(this, node);
+				for (let lineNumber = nodeRange.startLineNumber; lineNumber <= nodeRange.endLineNumber; lineNumber++) {
+					this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(ownerId, lineNumber);
+				}
+			}
 		}
 	}
 
@@ -1765,6 +1791,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		return LineInjectedText.fromDecorations(result).filter(t => t.lineNumber === lineNumber);
 	}
 
+	private _getLineHeightForLine(lineNumber: number): number | null {
+		const startOffset = this._buffer.getOffsetAt(lineNumber, 1);
+		const endOffset = startOffset + this._buffer.getLineLength(lineNumber);
+		const lineHeight = this._decorationsTree.getLineHeightInInterval(this, startOffset, endOffset, 0);
+		console.log('getLineHeightForLine : ', lineNumber, ' is ', lineHeight);
+		return lineHeight;
+	}
+
 	public getAllDecorations(ownerId: number = 0, filterOutValidation: boolean = false): model.IModelDecoration[] {
 		let result = this._decorationsTree.getAll(this, ownerId, filterOutValidation, false, false);
 		result = result.concat(this._decorationProvider.getAllDecorations(ownerId, filterOutValidation));
@@ -1785,7 +1819,8 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		return this._buffer.getRangeAt(start, end - start);
 	}
 
-	private _changeDecorationImpl(decorationId: string, _range: IRange): void {
+	private _changeDecorationImpl(ownerId: number, decorationId: string, _range: IRange): void {
+		console.log('_changeDecorationImpl');
 		const node = this._decorations[decorationId];
 		if (!node) {
 			return;
@@ -1798,6 +1833,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		if (node.options.before) {
 			const oldRange = this.getDecorationRange(decorationId);
 			this._onDidChangeDecorations.recordLineAffectedByInjectedText(oldRange!.startLineNumber);
+		}
+		console.log('oldRange : ', this.getDecorationRange(decorationId));
+		console.log('node.options.lineHeight : ', node.options.lineHeight);
+		if (node.options.lineHeight !== null) {
+			const oldRange = this.getDecorationRange(decorationId);
+			for (let lineNumber = oldRange!.startLineNumber; lineNumber <= oldRange!.endLineNumber; lineNumber++) {
+				this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(ownerId, lineNumber);
+			}
 		}
 
 		const range = this._validateRangeRelaxedNoAllocations(_range);
@@ -1815,9 +1858,17 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		if (node.options.before) {
 			this._onDidChangeDecorations.recordLineAffectedByInjectedText(range.startLineNumber);
 		}
+		console.log('range : ', range);
+		console.log('node.options.lineHeight : ', node.options.lineHeight);
+		if (node.options.lineHeight !== null) {
+			for (let lineNumber = range.startLineNumber; lineNumber <= range.endLineNumber; lineNumber++) {
+				this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(ownerId, lineNumber);
+			}
+		}
 	}
 
-	private _changeDecorationOptionsImpl(decorationId: string, options: ModelDecorationOptions): void {
+	private _changeDecorationOptionsImpl(ownerId: number, decorationId: string, options: ModelDecorationOptions): void {
+		console.log('_changeDecorationOptionsImpl');
 		const node = this._decorations[decorationId];
 		if (!node) {
 			return;
@@ -1837,6 +1888,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			const nodeRange = this._decorationsTree.getNodeRange(this, node);
 			this._onDidChangeDecorations.recordLineAffectedByInjectedText(nodeRange.startLineNumber);
 		}
+		console.log('nodeRange : ', this._decorationsTree.getNodeRange(this, node));
+		console.log('node.options.lineHeight : ', node.options.lineHeight);
+		if (node.options.lineHeight !== null) {
+			const nodeRange = this._decorationsTree.getNodeRange(this, node);
+			for (let lineNumber = nodeRange.startLineNumber; lineNumber <= nodeRange.endLineNumber; lineNumber++) {
+				this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(ownerId, lineNumber);
+			}
+		}
 
 		const movedInOverviewRuler = nodeWasInOverviewRuler !== nodeIsInOverviewRuler;
 		const changedWhetherInjectedText = isOptionsInjectedText(options) !== isNodeInjectedText(node);
@@ -1850,6 +1909,9 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	}
 
 	private _deltaDecorationsImpl(ownerId: number, oldDecorationsIds: string[], newDecorations: model.IModelDeltaDecoration[], suppressEvents: boolean = false): string[] {
+		console.log('_deltaDecorationsImpl');
+		console.log('oldDecorationsIds : ', oldDecorationsIds);
+		console.log('newDecorations : ', newDecorations);
 		const versionId = this.getVersionId();
 
 		const oldDecorationsLen = oldDecorationsIds.length;
@@ -1864,7 +1926,8 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			while (oldDecorationIndex < oldDecorationsLen || newDecorationIndex < newDecorationsLen) {
 
 				let node: IntervalNode | null = null;
-
+				console.log('oldDecorationIndex : ', oldDecorationIndex);
+				console.log('oldDecorationsLen : ', oldDecorationsLen);
 				if (oldDecorationIndex < oldDecorationsLen) {
 					// (1) get ourselves an old node
 					do {
@@ -1881,7 +1944,15 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 							const nodeRange = this._decorationsTree.getNodeRange(this, node);
 							this._onDidChangeDecorations.recordLineAffectedByInjectedText(nodeRange.startLineNumber);
 						}
-
+						console.log('nodeRange', this._decorationsTree.getNodeRange(this, node));
+						console.log('node.options.lineHeight : ', node.options.lineHeight);
+						if (node.options.lineHeight !== null) {
+							const nodeRange = this._decorationsTree.getNodeRange(this, node);
+							for (let lineNumber = nodeRange.startLineNumber; lineNumber <= nodeRange.endLineNumber; lineNumber++) {
+								this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(ownerId, lineNumber);
+							}
+						}
+						console.log('removing node', node);
 						this._decorationsTree.delete(node);
 
 						if (!suppressEvents) {
@@ -1890,6 +1961,8 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 					}
 				}
 
+				console.log('newDecorationIndex : ', newDecorationIndex);
+				console.log('newDecorationsLen : ', newDecorationsLen);
 				if (newDecorationIndex < newDecorationsLen) {
 					// (3) create a new node if necessary
 					if (!node) {
@@ -1902,7 +1975,9 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 					// (4) initialize node
 					const newDecoration = newDecorations[newDecorationIndex];
 					const range = this._validateRangeRelaxedNoAllocations(newDecoration.range);
+					console.log('range : ', range);
 					const options = _normalizeOptions(newDecoration.options);
+					console.log('options : ', options);
 					const startOffset = this._buffer.getOffsetAt(range.startLineNumber, range.startColumn);
 					const endOffset = this._buffer.getOffsetAt(range.endLineNumber, range.endColumn);
 
@@ -1916,11 +1991,17 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 					if (node.options.before) {
 						this._onDidChangeDecorations.recordLineAffectedByInjectedText(range.startLineNumber);
 					}
-
+					console.log('node.options.lineHeight : ', node.options.lineHeight);
+					if (node.options.lineHeight !== null) {
+						for (let lineNumber = range.startLineNumber; lineNumber <= range.endLineNumber; lineNumber++) {
+							this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(ownerId, lineNumber);
+						}
+					}
 					if (!suppressEvents) {
 						this._onDidChangeDecorations.checkAffectedAndFire(options);
 					}
 
+					console.log('inserting node', node);
 					this._decorationsTree.insert(node);
 
 					result[newDecorationIndex] = node.id;
@@ -1928,7 +2009,15 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 					newDecorationIndex++;
 				} else {
 					if (node) {
+						console.log('delete decoration');
 						delete this._decorations[node.id];
+						console.log('node.options.lineHeight : ', node.options.lineHeight);
+						if (node.options.lineHeight !== null) {
+							const nodeRange = this._decorationsTree.getNodeRange(this, node);
+							for (let lineNumber = nodeRange.startLineNumber; lineNumber <= nodeRange.endLineNumber; lineNumber++) {
+								this._onDidChangeDecorations.recordLineAffectedByLineHeightChange(ownerId, lineNumber);
+							}
+						}
 					}
 				}
 			}
@@ -2074,6 +2163,21 @@ class DecorationsTrees {
 		const versionId = host.getVersionId();
 		const result = this._injectedTextDecorationsTree.intervalSearch(start, end, filterOwnerId, false, versionId, false);
 		return this._ensureNodesHaveRanges(host, result).filter((i) => i.options.showIfCollapsed || !i.range.isEmpty());
+	}
+
+	public getLineHeightInInterval(host: IDecorationsTreesHost, start: number, end: number, filterOwnerId: number): number | null {
+		console.log('getLineHeightInInterval');
+		const versionId = host.getVersionId();
+		const result = this._intervalSearch(start, end, filterOwnerId, false, versionId, false);
+		let lineHeight: number | null = null;
+		result.forEach((res) => {
+			const decorationLineHeight = res.options.lineHeight;
+			console.log('decorationLineHeight', decorationLineHeight);
+			if (decorationLineHeight !== null) {
+				lineHeight = Math.max(lineHeight ?? decorationLineHeight, decorationLineHeight);
+			}
+		});
+		return lineHeight;
 	}
 
 	public getAllInjectedText(host: IDecorationsTreesHost, filterOwnerId: number): model.IModelDecoration[] {
@@ -2308,6 +2412,7 @@ export class ModelDecorationOptions implements model.IModelDecorationOptions {
 	readonly hoverMessage: IMarkdownString | IMarkdownString[] | null;
 	readonly glyphMarginHoverMessage: IMarkdownString | IMarkdownString[] | null;
 	readonly isWholeLine: boolean;
+	readonly lineHeight: number | null;
 	readonly showIfCollapsed: boolean;
 	readonly collapseOnReplaceEdit: boolean;
 	readonly overviewRuler: ModelDecorationOverviewRulerOptions | null;
@@ -2343,6 +2448,7 @@ export class ModelDecorationOptions implements model.IModelDecorationOptions {
 		this.glyphMarginHoverMessage = options.glyphMarginHoverMessage || null;
 		this.lineNumberHoverMessage = options.lineNumberHoverMessage || null;
 		this.isWholeLine = options.isWholeLine || false;
+		this.lineHeight = options.lineHeight ?? null;
 		this.showIfCollapsed = options.showIfCollapsed || false;
 		this.collapseOnReplaceEdit = options.collapseOnReplaceEdit || false;
 		this.overviewRuler = options.overviewRuler ? new ModelDecorationOverviewRulerOptions(options.overviewRuler) : null;
@@ -2393,10 +2499,11 @@ class DidChangeDecorationsEmitter extends Disposable {
 	private _affectsMinimap: boolean;
 	private _affectsOverviewRuler: boolean;
 	private _affectedInjectedTextLines: Set<number> | null = null;
+	private _specialLineHeights: Set<{ ownerId: number; lineNumber: number }> | null = null;
 	private _affectsGlyphMargin: boolean;
 	private _affectsLineNumber: boolean;
 
-	constructor(private readonly handleBeforeFire: (affectedInjectedTextLines: Set<number> | null) => void) {
+	constructor(private readonly handleBeforeFire: (affectedInjectedTextLines: Set<number> | null, specialLineHeights: Set<{ ownerId: number; lineNumber: number }> | null) => void) {
 		super();
 		this._deferredCnt = 0;
 		this._shouldFireDeferred = false;
@@ -2423,6 +2530,8 @@ class DidChangeDecorationsEmitter extends Disposable {
 
 			this._affectedInjectedTextLines?.clear();
 			this._affectedInjectedTextLines = null;
+			this._specialLineHeights?.clear();
+			this._specialLineHeights = null;
 		}
 	}
 
@@ -2431,6 +2540,14 @@ class DidChangeDecorationsEmitter extends Disposable {
 			this._affectedInjectedTextLines = new Set();
 		}
 		this._affectedInjectedTextLines.add(lineNumber);
+	}
+
+	public recordLineAffectedByLineHeightChange(ownerId: number, lineNumber: number): void {
+		console.log('recordLineAffectedByLineHeightChange lineNumber', lineNumber);
+		if (!this._specialLineHeights) {
+			this._specialLineHeights = new Set();
+		}
+		this._specialLineHeights.add({ ownerId, lineNumber });
 	}
 
 	public checkAffectedAndFire(options: ModelDecorationOptions): void {
@@ -2457,7 +2574,7 @@ class DidChangeDecorationsEmitter extends Disposable {
 	}
 
 	private doFire() {
-		this.handleBeforeFire(this._affectedInjectedTextLines);
+		this.handleBeforeFire(this._affectedInjectedTextLines, this._specialLineHeights);
 
 		const event: IModelDecorationsChangedEvent = {
 			affectsMinimap: this._affectsMinimap,
