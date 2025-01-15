@@ -276,6 +276,7 @@ export interface ITerminalService extends ITerminalInstanceHost {
 	readonly onAnyInstanceProcessIdReady: Event<ITerminalInstance>;
 	readonly onAnyInstanceSelectionChange: Event<ITerminalInstance>;
 	readonly onAnyInstanceTitleChange: Event<ITerminalInstance>;
+	readonly onAnyInstanceShellTypeChanged: Event<ITerminalInstance>;
 
 	/**
 	 * Creates a terminal.
@@ -707,7 +708,7 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
 	onDidExecuteText: Event<void>;
 	onDidChangeTarget: Event<TerminalLocation | undefined>;
 	onDidSendText: Event<string>;
-	onDidChangeShellType: Event<TerminalShellType>;
+	onDidChangeShellType: Event<TerminalShellType>; // how should this be used in correlation to my api which should expose shell type
 	onDidChangeVisibility: Event<boolean>;
 
 	/**

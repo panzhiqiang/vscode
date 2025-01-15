@@ -165,6 +165,7 @@ export class TerminalService extends Disposable implements ITerminalService {
 	@memoize get onAnyInstanceProcessIdReady() { return this._register(this.createOnInstanceEvent(e => e.onProcessIdReady)).event; }
 	@memoize get onAnyInstanceSelectionChange() { return this._register(this.createOnInstanceEvent(e => e.onDidChangeSelection)).event; }
 	@memoize get onAnyInstanceTitleChange() { return this._register(this.createOnInstanceEvent(e => e.onTitleChanged)).event; }
+	@memoize get onAnyInstanceShellTypeChanged() { return this._register(this.createOnInstanceEvent(e => Event.map(e.onDidChangeShellType, () => e))).event; } // Is this how I map my event properly? Would it be e.shellType?
 
 	constructor(
 		@IContextKeyService private _contextKeyService: IContextKeyService,
@@ -538,6 +539,7 @@ export class TerminalService extends Disposable implements ITerminalService {
 		this._register(this.onAnyInstanceProcessIdReady(() => this._saveState()));
 		this._register(this.onAnyInstanceTitleChange(instance => this._updateTitle(instance)));
 		this._register(this.onAnyInstanceIconChange(e => this._updateIcon(e.instance, e.userInitiated)));
+		// this._register(this.onAnyInstanceShellTypeChanged(e => this._updateShellType(e))); // Do I need something like this for onAnyInstanceShellTypeChanged?
 	}
 
 	private _handleInstanceContextKeys(): void {

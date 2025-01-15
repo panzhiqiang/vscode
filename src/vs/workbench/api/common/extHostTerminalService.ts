@@ -18,7 +18,7 @@ import { serializeEnvironmentDescriptionMap, serializeEnvironmentVariableCollect
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IEnvironmentVariableCollectionDescription, IEnvironmentVariableMutator, ISerializableEnvironmentVariableCollection } from '../../../platform/terminal/common/environmentVariable.js';
-import { ICreateContributedTerminalProfileOptions, IProcessReadyEvent, IShellLaunchConfigDto, ITerminalChildProcess, ITerminalLaunchError, ITerminalProfile, TerminalIcon, TerminalLocation, IProcessProperty, ProcessPropertyType, IProcessPropertyMap } from '../../../platform/terminal/common/terminal.js';
+import { ICreateContributedTerminalProfileOptions, IProcessReadyEvent, IShellLaunchConfigDto, ITerminalChildProcess, ITerminalLaunchError, ITerminalProfile, TerminalIcon, TerminalLocation, IProcessProperty, ProcessPropertyType, IProcessPropertyMap, TerminalShellType } from '../../../platform/terminal/common/terminal.js';
 import { TerminalDataBufferer } from '../../../platform/terminal/common/terminalDataBuffering.js';
 import { ThemeColor } from '../../../base/common/themables.js';
 import { Promises } from '../../../base/common/async.js';
@@ -85,7 +85,7 @@ export class ExtHostTerminal extends Disposable {
 	private _pidPromiseComplete: ((value: number | undefined) => any) | undefined;
 	private _rows: number | undefined;
 	private _exitStatus: vscode.TerminalExitStatus | undefined;
-	private _state: vscode.TerminalState = { isInteractedWith: false };
+	private _state: vscode.TerminalState = { isInteractedWith: false, shellType: undefined };
 	private _selection: string | undefined;
 
 	shellIntegration: vscode.TerminalShellIntegration | undefined;
@@ -258,9 +258,42 @@ export class ExtHostTerminal extends Disposable {
 
 	public setInteractedWith(): boolean {
 		if (!this._state.isInteractedWith) {
-			this._state = { isInteractedWith: true };
+			this._state = {
+				...this._state,
+				isInteractedWith: true
+			};
 			return true;
 		}
+		return false;
+	}
+
+	public setShellType(shellType: TerminalShellType | number | undefined): boolean {
+		let extHostType: vscode.TerminalShellType | undefined;
+		// Problem: Turns out shellType is a string, so we need to map it..
+
+		switch (shellType) {
+			case 'sh': extHostType = 1; break;
+			case 'bash': extHostType = 2; break;
+			case 'fish': extHostType = 3; break;
+			case 'csh': extHostType = 4; break;
+			case 'ksh': extHostType = 5; break;
+			case 'zsh': extHostType = 6; break;
+			case 'cmd': extHostType = 7; break;
+			case 'gitbash': extHostType = 8; break;
+			case 'pwsh': extHostType = 9; break;
+			case 'python': extHostType = 10; break;
+			case 'julia': extHostType = 11; break;
+			case 'nu': extHostType = 12; break;
+			// TODO: default? as undefined?
+		}
+
+		if (this._state.shellType !== shellType) {
+			this._state = {
+				...this._state,
+				shellType: extHostType
+			};
+		}
+
 		return false;
 	}
 
@@ -419,6 +452,8 @@ export abstract class BaseExtHostTerminalService extends Disposable implements I
 	readonly onDidChangeTerminalState = this._onDidChangeTerminalState.event;
 	protected readonly _onDidChangeShell = new Emitter<string>();
 	readonly onDidChangeShell = this._onDidChangeShell.event;
+	// Should onDidChange/AcceptShellType go here?
+
 
 	protected readonly _onDidWriteTerminalData = new Emitter<vscode.TerminalDataWriteEvent>({
 		onWillAddFirstListener: () => this._proxy.$startSendingDataEvents(),
@@ -763,6 +798,13 @@ export abstract class BaseExtHostTerminalService extends Disposable implements I
 		}
 
 		return completions;
+	}
+
+	public $acceptTerminalShellType(id: number, shellType: TerminalShellType | undefined | number): void {
+		const terminal = this.getTerminalById(id);
+		if (terminal?.setShellType(shellType)) {
+			this._onDidChangeTerminalState.fire(terminal.value);
+		}
 	}
 
 	public registerTerminalQuickFixProvider(id: string, extensionId: string, provider: vscode.TerminalQuickFixProvider): vscode.Disposable {
